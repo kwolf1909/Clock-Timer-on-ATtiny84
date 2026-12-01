@@ -64,12 +64,7 @@ private:
 // a 1 for the entries where the position was incremented
 // and 0 in all the other (no change or not valid) cases.
 
-const int8_t KNOBDIR[] = {
-  0, -1, 1, 0,
-  1, 0, 0, -1,
-  -1, 0, 0, 1,
-  0, 1, -1, 0
-};
+const int8_t KNOBDIR[] = { 0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0 };
 
 // positions: [3] 1 0 2 [3] 1 0 2 [3]
 // [3] is the positions where my rotary switch detends
