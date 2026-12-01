@@ -1,3 +1,6 @@
+// ATtiny84 based clock timer, uses a 7-seg display, a rotary encoder and a buzzer
+// For temperature measurement, a DS18B20 sensor is used
+
 #include <Wire.h>
 #include <EEPROM.h>
 #include "OneWire.h"
@@ -33,7 +36,7 @@
 
 bool show, colon, newVal, buzzer, buzzerCal, sens, buttonStart;
 int8_t rotaryDelta;
-uint8_t timerMinutes, timerSeconds, timerState, buzzerState, beepCount, oscVal, buzzerCount, digits;
+uint8_t timerMinutes, timerSeconds, timerState, buzzerState, beepCount, oscVal, buzzerCount;
 int16_t temp;
 uint16_t buzzerDuration;
 uint32_t curTime, lastTempTime, lastTempReqTime, lastFlashTime, lastTimer;
@@ -134,6 +137,8 @@ void loop () {
 //----------------------- helper function -----------------------------
 
 uint8_t handleTimerState(uint8_t state) {
+  uint8_t digits;
+  
   switch (state) {
     case STATE_INIT:
       if (!buttonStart) return STATE_REQTEMP;
@@ -242,7 +247,8 @@ uint8_t handleTimerState(uint8_t state) {
     case STATE_SELOSC:
       // grab new value
       if (rotaryDelta) {
-        if (oscVal && oscVal < 255) oscVal += rotaryDelta;
+        if (rotaryDelta == -1 && oscVal) oscVal--;
+        if (rotaryDelta == 1 && oscVal < 255) oscVal++;
         OSCCAL = oscVal;
         showDisplay (0, (oscVal / 100) % 10, (oscVal / 10) % 10, oscVal % 10, 0b0111, false, false);
       }
@@ -492,25 +498,24 @@ void triggerBuzzer(uint16_t duration, uint8_t count) {
 }
 
 uint16_t readVCC(void) {
-  // Read 1.1V reference against AVcc
-  // set the reference to Vcc and the measurement to the internal 1.1V reference
   ADMUX =  _BV(MUX5) | _BV(MUX0);
-  ADCSRA = (1 << ADPS2) | (1 << ADPS1); // prescaler of 64 = 8MHz/64 = 125KHz.
-  delay(2);                         // Wait for Vref to settle
-  ADCSRA |= (1 << ADEN);            // Enable ADC
+  ADCSRA = (1 << ADPS2) | (1 << ADPS1);
   delay(2);
-  ADCSRA |= _BV(ADSC);              // Start conversion
-  while (bit_is_set(ADCSRA, ADSC)); // measuring
+  ADCSRA |= (1 << ADEN);
+  delay(2);
+  ADCSRA |= _BV(ADSC);
+  while (bit_is_set(ADCSRA, ADSC));
 
-  uint8_t low = ADCL;               // must read ADCL first - it then locks ADCH
-  uint8_t high = ADCH;              // unlocks both
+  uint8_t low = ADCL;
+  uint8_t high = ADCH;
   uint32_t result = (high << 8) | low;
 
-  result = 1125300L / result;       // Calculate Vcc (in mV); 1125300 = 1100*1024
-  return result;                    // Vcc in millivolts
+  // calculate Vcc (in mV); 1125300 = 1100*1024
+  result = 1125300L / result;
+  return result;
 }
 
-//-------------------------------- ISR Rotary ----------------------------------
+//-------------------------------- ISR rotary ----------------------------------
 
 ISR(PCINT1_vect) {
   uint8_t pin = PINB;
