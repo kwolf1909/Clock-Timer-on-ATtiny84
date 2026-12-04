@@ -11,6 +11,7 @@
 #if defined (__AVR_ATtiny84__)
 #define ROTARY_A        0   // PB0
 #define ROTARY_B        1   // PB1
+#define SERIALTX_PIN    1   // PA1
 #define ONEWIRE_PIN     3   // PA3
 #define BUZZER_PIN      5   // PA5
 #define BUTTON_PIN      7   // PA7
@@ -34,15 +35,14 @@
 #define DISPLAY_DIGITS      5
 #define DISPLAY_ADDRESS     0x70
 
-bool show, colon, newVal, buzzer, buzzerCal, sens, buttonStart;
-int8_t rotaryDelta;
+bool buzzer, buzzerCal, calStart;
 uint8_t timerMinutes, timerSeconds, timerState, buzzerState, beepCount, oscVal, buzzerCount;
 int16_t temp;
 uint16_t buzzerDuration;
-uint32_t curTime, lastTempTime, lastTempReqTime, lastFlashTime, lastTimer;
+uint32_t lastTempTime, lastTempReqTime, lastFlashTime, lastTimer;
 
 enum { STATE_INIT = 1, STATE_REQTEMP, STATE_REQTEMPWAIT, STATE_SHOWTEMP, STATE_WAITTEMP,
-       STATE_SELMIN, STATE_SELSEC, STATE_INITOSC, STATE_SELOSC, STATE_RUNTIMER, STATE_TIMERBEEP
+       STATE_SELMIN, STATE_SELSEC, STATE_INITOSC, STATE_SELOSC, STATE_RUNTIMER, STATE_TIMEREND
      };
 enum { BUZZER_IDLE = 1, BUZZER_START, BUZZER_ON, BUZZER_WAIT, BUZZER_CALSTART, BUZZER_CAL };
 
@@ -66,9 +66,10 @@ void setup() {
 
   Wire.begin();
 
+  // Adafruit 4-digit display uses 5 positions, position 2 controls the colon
   display7.init(DISPLAY_ADDRESS, DISPLAY_DIGITS, DISPLAY_BRIGHTNESS);
   display7.print("IN IT");
-  
+
   rotary = new RotaryEncoder(RotaryEncoder::LatchMode::FOUR3);
 
   // setup input pins with pullups
@@ -93,19 +94,15 @@ void setup() {
   setupTimer1();
   triggerBuzzer(50, 2);
 
-  sens = false;
   ow.setup(ONEWIRE_PIN);
-  if (!ow.reset()) {
-    ow.setResolution(11);
-    sens = true;
-  }
+  if (!ow.reset()) ow.setResolution(11);
 
   // enter oscillator calibration mode when button pressed
   if (PINA & (1 << BUTTON_PIN))
-    buttonStart = false;
+    calStart = false;
   else
-    buttonStart = true;
-  
+    calStart = true;
+
 #ifdef DEBUGSERIAL
   // Read Vcc
   uint16_t volt = readVCC();
@@ -114,21 +111,13 @@ void setup() {
 #endif
 }
 
-// ------------------------------- Loop -------------------------------------
+// ------------------------------- loop ------------------------------
 
 void loop () {
 
-  curTime = millis();
-
-  //------------------- handle rotary encoder ------------------------
-  rotaryDelta = 0;
-  RotaryEncoder::Direction dir = rotary->getDirection();
-  if (dir == RotaryEncoder::Direction::COUNTERCLOCKWISE) rotaryDelta = -1;
-  if (dir == RotaryEncoder::Direction::CLOCKWISE) rotaryDelta = 1;
-
-  //------------------ process state machines -------------------------
-  timerState = handleTimerState(timerState);
+  // process state machines
   timerState = handleButton(timerState);
+  timerState = handleTimerState(timerState);
   buzzerState = handleBuzzerState(buzzerState);
 
   delay(5);
@@ -137,16 +126,26 @@ void loop () {
 //----------------------- helper function -----------------------------
 
 uint8_t handleTimerState(uint8_t state) {
-  uint8_t digits;
-  
+  bool newVal;
+  int8_t rotaryDelta;
+  uint32_t curTime = millis();
+  static bool colon = true, show = true;
+
+  // handle rotary encoder
+  rotaryDelta = 0;
+  RotaryEncoder::Direction dir = rotary->getDirection();
+  if (dir == RotaryEncoder::Direction::COUNTERCLOCKWISE) rotaryDelta = -1;
+  if (dir == RotaryEncoder::Direction::CLOCKWISE) rotaryDelta = 1;
+
   switch (state) {
     case STATE_INIT:
-      if (!buttonStart) return STATE_REQTEMP;
-      break;
+      return STATE_REQTEMP;
 
     case STATE_REQTEMP:
       ow.startConversion();
       lastTempReqTime = curTime;
+      colon = true;
+      show = true;
       return STATE_REQTEMPWAIT;
       break;
 
@@ -154,7 +153,7 @@ uint8_t handleTimerState(uint8_t state) {
       // check for conversion result
       if (curTime - lastTempReqTime > TEMP_REQDELAY) {
         // read and round to one decimal
-        temp = ow.readTemperature();        
+        temp = ow.readTemperature();
         temp += 50;
         return STATE_SHOWTEMP;
       }
@@ -182,30 +181,30 @@ uint8_t handleTimerState(uint8_t state) {
     case STATE_SELMIN:
       // grab new value
       newVal = false;
-      if (rotaryDelta) {
-        if (rotaryDelta == 1 && timerMinutes == 59 && timerSeconds == 0) {
+
+      if (rotaryDelta == 1) {
+        if (timerMinutes == 59 && timerSeconds == 0) {
           timerSeconds = 59;
           newVal = true;
         }
-        if (rotaryDelta == 1 && timerMinutes < 59) {
+        if (timerMinutes < 59) {
           timerMinutes++;
           newVal = true;
         }
-        if (rotaryDelta == -1 && timerMinutes > 0) {
-          timerMinutes--;
-          newVal = true;
-        }
+      }
+      if (rotaryDelta == -1 && timerMinutes > 0) {
+        timerMinutes--;
+        newVal = true;
       }
       if (newVal) {
         triggerBuzzer(50, 1);
         show = true;
       }
-
       // flash minutes
       if (curTime - lastFlashTime > FLASH1_DELAY || newVal) {
         lastFlashTime = curTime;
-        if (show) digits = 0b1111; else digits = 0b0011;
-        showDisplay(timerMinutes / 10, timerMinutes % 10, timerSeconds / 10, timerSeconds % 10, digits, true, false);
+        showDisplay(timerMinutes / 10, timerMinutes % 10, timerSeconds / 10, timerSeconds % 10,
+                    show ? 0b1111 : 0b0011, true, false);
         show = !show;
       }
       if (timerMinutes == 59 && timerSeconds == 59) return STATE_SELSEC;
@@ -214,26 +213,24 @@ uint8_t handleTimerState(uint8_t state) {
     case STATE_SELSEC:
       // grab new value
       newVal = false;
-      if (rotaryDelta) {
-        if (rotaryDelta == 1 && timerSeconds < 59) {
-          timerSeconds++;
-          newVal = true;
-        }
-        if (rotaryDelta == -1 && timerSeconds > 0) {
-          timerSeconds--;
-          newVal = true;
-        }
+
+      if (rotaryDelta == 1 && timerSeconds < 59) {
+        timerSeconds++;
+        newVal = true;
+      }
+      if (rotaryDelta == -1 && timerSeconds > 0) {
+        timerSeconds--;
+        newVal = true;
       }
       if (newVal) {
         triggerBuzzer(50, 1);
         show = true;
       }
-
       // flash minutes
       if (curTime - lastFlashTime > FLASH1_DELAY || newVal) {
         lastFlashTime = curTime;
-        if (show) digits = 0b1111; else digits = 0b1100;
-        showDisplay(timerMinutes / 10, timerMinutes % 10, timerSeconds / 10, timerSeconds % 10, digits, true, false);
+        showDisplay(timerMinutes / 10, timerMinutes % 10, timerSeconds / 10, timerSeconds % 10,
+                    show ? 0b1111 : 0b1100, true, false);
         show = !show;
       }
       break;
@@ -262,7 +259,7 @@ uint8_t handleTimerState(uint8_t state) {
         if (!dt.minute() && !dt.second()) {
           beepCount = BEEP_COUNT;
           lastFlashTime = curTime;
-          return STATE_TIMERBEEP;
+          return STATE_TIMEREND;
         }
         if (colon) {
 #ifdef DEBUGSERIAL
@@ -286,7 +283,7 @@ uint8_t handleTimerState(uint8_t state) {
       }
       break;
 
-    case STATE_TIMERBEEP:
+    case STATE_TIMEREND:
       if (curTime - lastFlashTime > FLASH2_DELAY) {
         lastFlashTime = curTime;
         showDisplay(0, 0, 0, 0, show ? 0b1111 : 0, show, false);
@@ -302,27 +299,28 @@ uint8_t handleTimerState(uint8_t state) {
 }
 
 uint8_t handleButton(uint8_t state) {
-  
-  bool button;
-  static bool buttonPressed = false;
+
+  bool button, buttonPressed;
+  uint32_t curTime = millis();
   static bool stableState = false;
   static uint8_t confidenceCounter = 0;
   static uint8_t stableThreshold = 20;
   static uint32_t calmodeTime;
 
   // enter calibration mode
-  if (buttonStart) {
-    buttonStart = false;
-    calmodeTime = millis();
+  if (calStart) {
+    calStart = false;
+    calmodeTime = curTime;
     return STATE_INITOSC;
   }
   // delay next button detection
-  if (millis() - calmodeTime < CALMODE_DELAY) return state;
+  if (curTime - calmodeTime < CALMODE_DELAY) return state;
 
   // read low-active button state
   button = (PINA & (1 << BUTTON_PIN)) ? false : true;
 
   // debounce
+  buttonPressed = false;
   if (button == stableState) confidenceCounter = 0;
   else {
     confidenceCounter++;
@@ -332,78 +330,52 @@ uint8_t handleButton(uint8_t state) {
     }
   }
 
-  switch (state) {
-    case STATE_SHOWTEMP:
-    case STATE_WAITTEMP:
-      if (buttonPressed) {
-        buttonPressed = false;
-        show = true;
+  if (buttonPressed) {
+    switch (state) {
+      case STATE_SHOWTEMP:
+      case STATE_WAITTEMP:
         timerMinutes = 0;
         timerSeconds = 0;
         triggerBuzzer(50, 1);
         return STATE_SELMIN;
-      }
-      break;
 
-    case STATE_SELMIN:
-      if (buttonPressed) {
-        buttonPressed = false;
-        show = true;
+      case STATE_SELMIN:
         triggerBuzzer(50, 1);
         return STATE_SELSEC;
-      }
-      break;
 
-    case STATE_SELSEC:
-      if (buttonPressed) {
-        buttonPressed = false;
+      case STATE_SELSEC:
         if (timerMinutes || timerSeconds) {
           // set timer start condition
           dt = DateTime(2026, 1, 1, 0, timerMinutes, timerSeconds);
           lastTimer = curTime + TIMER_TICK;
           triggerBuzzer(50, 1);
-          colon = true;
           return STATE_RUNTIMER;
         }
-        else {
-          triggerBuzzer(50, 1);
-          return STATE_SHOWTEMP;
-        }
-      }
-      break;
+        triggerBuzzer(50, 1);
+        return STATE_SHOWTEMP;
 
-    case STATE_SELOSC:
-      if (buttonPressed) {
-        buttonPressed = false;
+      case STATE_SELOSC:
         buzzerCal = false;
         EEPROM.write(E2END, oscVal);
         return STATE_REQTEMP;
-      }
-      break;
 
-    case STATE_RUNTIMER:
-      if (buttonPressed) {
-        buttonPressed = false;
+      case STATE_RUNTIMER:
         timerMinutes = 0;
         timerSeconds = 0;
         triggerBuzzer(50, 1);
-        delay(100);
         return STATE_SHOWTEMP;
-      }
-      break;
 
-    case STATE_TIMERBEEP:
-      if (buttonPressed) {
-        buttonPressed = false;
+      case STATE_TIMEREND:
         delay(100);
         return STATE_SHOWTEMP;
-      }
+    }
   }
   return state;
 }
 
 uint8_t handleBuzzerState(uint8_t state) {
 
+  uint32_t curTime = millis();
   static uint32_t buzzerTime;
 
   switch (state) {
@@ -414,14 +386,14 @@ uint8_t handleBuzzerState(uint8_t state) {
 
     case BUZZER_START:
       // Setup buzzer
-      buzzerTime = millis();
+      buzzerTime = curTime;
       DDRA |= 1 << BUZZER_PIN;
       return BUZZER_ON;
 
     case BUZZER_ON:
-      if (millis() - buzzerTime > buzzerDuration) {
+      if (curTime - buzzerTime > buzzerDuration) {
         DDRA &= ~(1 << BUZZER_PIN);
-        buzzerTime = millis();
+        buzzerTime = curTime;
         buzzerCount--;
         return BUZZER_WAIT;
       }
@@ -432,7 +404,7 @@ uint8_t handleBuzzerState(uint8_t state) {
         buzzer = false;
         return BUZZER_IDLE;
       }
-      if (millis() - buzzerTime > BUZZER_DELAY) return BUZZER_START;
+      if (curTime - buzzerTime > BUZZER_DELAY) return BUZZER_START;
       break;
 
     case BUZZER_CALSTART:
@@ -453,7 +425,7 @@ void showDisplay(int8_t digit1, uint8_t digit2, uint8_t digit3, uint8_t digit4, 
   char disp[DISPLAY_DIGITS + 1];
 
   for (uint8_t i = 0; i < DISPLAY_DIGITS; i++) disp[i] = 0;
-  
+
   if (temp) {
     // show temperature
     if (digit1 == -1)
@@ -503,8 +475,8 @@ uint16_t readVCC(void) {
   delay(2);
   ADCSRA |= (1 << ADEN);
   delay(2);
-  ADCSRA |= _BV(ADSC);
-  while (bit_is_set(ADCSRA, ADSC));
+  ADCSRA |= (1 << ADSC);
+  while (ADCSRA & (1 << ADSC));
 
   uint8_t low = ADCL;
   uint8_t high = ADCH;
