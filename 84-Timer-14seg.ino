@@ -402,9 +402,12 @@ uint8_t handleButton(uint8_t state) {
 
   if (buttonPressed) {
     switch (state) {
+      case STATE_REQTEMP:
+      case STATE_REQTEMPWAIT:
       case STATE_SHOWTEMP:
       case STATE_WAITTEMP:
         triggerBuzzer(50, 1);
+        timerHours = 0;
         timerMinutes = 0;
         timerSeconds = 0;
         timerMode = TIMERMODE_MINUTES;
